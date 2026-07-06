@@ -1,0 +1,26 @@
+#!/bin/bash
+
+# On vérifie si on est bien dans un dépôt Git
+if ! git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
+    echo "❌ Erreur : Ce dossier n'est pas un dépôt Git ou Git n'est pas installé."
+    exit 1
+fi
+
+# Récupération dynamique des informations de Git
+COMMIT_COUNT=$(git rev-list --count HEAD)
+SHORT_HASH=$(git rev-parse --short HEAD)
+
+echo "📦 Préparation de la compilation..."
+echo "🔹 Version mineure (commits) : $COMMIT_COUNT"
+echo "🔹 Hash du commit            : $SHORT_HASH"
+
+# Compilation avec injection des variables dans le binaire Go
+go build -ldflags "-X main.GitCommitCount=${COMMIT_COUNT} -X main.GitShortHash=${SHORT_HASH}" -o shom main.go
+
+# Vérification du statut de la compilation
+if [ $? -eq 0 ]; then
+    echo "✅ Compilation réussie ! Le binaire './shom' est prêt."
+else
+    echo "❌ Erreur lors de la compilation."
+    exit 1
+fi
