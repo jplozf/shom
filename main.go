@@ -15,9 +15,10 @@ import (
 )
 
 type TideInfo struct {
-	Type  string
-	Time  string
-	Coeff string
+	Type   string
+	Time   string
+	Height string
+	Coeff  string
 }
 
 type DayTides struct {
@@ -43,25 +44,17 @@ func cleanPortName(input string) string {
 }
 
 func main() {
-	// 1. Définition des flags de la ligne de commande
 	daysFlag := flag.Int("jours", 1, "Nombre de jours à afficher (entre 1 et 7)")
-	// On ajoute un alias court "-j" pour aller plus vite à la frappe
 	flag.IntVar(daysFlag, "j", 1, "Nombre de jours à afficher (entre 1 et 7) [alias]")
-
 	flag.Parse()
 
-	// Les arguments restants (hors flags) constituent le nom du port
 	portArgs := flag.Args()
 	if len(portArgs) < 1 {
 		fmt.Println("Erreur : Vous devez spécifier le nom d'un port.")
-		fmt.Println("Usage : shom [-j nombre_de_jours] <nom_du_port>")
-		fmt.Println("Exemples :")
-		fmt.Println("  shom penerf              (Affiche aujourd'hui)")
-		fmt.Println("  shom -j 4 penerf         (Affiche les 4 prochains jours)")
+		fmt.Println("Usage : go run main.go [-j nombre_de_jours] <nom_du_port>")
 		os.Exit(1)
 	}
 
-	// Validation du nombre de jours
 	daysToDisplay := *daysFlag
 	if daysToDisplay < 1 || daysToDisplay > 7 {
 		fmt.Fprintln(os.Stderr, "Erreur : Le nombre de jours doit être compris entre 1 et 7.")
@@ -72,7 +65,6 @@ func main() {
 	portSlug := cleanPortName(rawPortName)
 	url := fmt.Sprintf("https://maree.shom.fr/harbor/%s", portSlug)
 
-	// 2. Initialisation de Chromedp
 	ctx, cancel := chromedp.NewContext(context.Background())
 	defer cancel()
 
@@ -114,7 +106,7 @@ func main() {
 		}
 	case <-ctx.Done():
 		if ctx.Err() == context.DeadlineExceeded {
-			fmt.Fprintf(os.Stderr, "Erreur : Temps d'attente dépassé (Timeout). Le port '%s' est peut-être invalide.\n", rawPortName)
+			fmt.Fprintf(os.Stderr, "Erreur : Temps d'attente dépassé. Le port '%s' est peut-être invalide.\n", rawPortName)
 			os.Exit(1)
 		}
 	}
@@ -126,7 +118,6 @@ func main() {
 
 	var weeklyData []DayTides
 
-	// 3. Extraction des données
 	doc.Find("table").Each(func(i int, table *goquery.Selection) {
 		dateTitle := strings.TrimSpace(table.Find("thead th.tide-title").Text())
 		if dateTitle == "" {
@@ -140,9 +131,10 @@ func main() {
 			cells := tr.Find("td")
 			if cells.Length() == 4 {
 				day.Tides = append(day.Tides, TideInfo{
-					Type:  strings.TrimSpace(cells.Eq(0).Text()),
-					Time:  strings.TrimSpace(cells.Eq(1).Text()),
-					Coeff: strings.TrimSpace(cells.Eq(3).Text()),
+					Type:   strings.TrimSpace(cells.Eq(0).Text()),
+					Time:   strings.TrimSpace(cells.Eq(1).Text()),
+					Height: strings.TrimSpace(cells.Eq(2).Text()),
+					Coeff:  strings.TrimSpace(cells.Eq(3).Text()),
 				})
 			}
 		})
@@ -152,31 +144,29 @@ func main() {
 		}
 	})
 
-	// C'est ici qu'on applique la limite dynamique demandée par l'utilisateur !
 	if len(weeklyData) > daysToDisplay {
 		weeklyData = weeklyData[:daysToDisplay]
 	}
 
 	if len(weeklyData) == 0 {
-		fmt.Println("Aucune donnée de marée trouvée sur la page.")
+		fmt.Println("Aucune donnée de marée trouvée.")
 		return
 	}
 
-	// 4. Calcul de la largeur dynamique du tableau pour l'affichage
-	// 12 caractères pour la colonne de gauche + 17 caractères par jour affiché
-	tableWidth := 12 + (len(weeklyData) * 17) + 1
+	// 4. Largeur adaptative (20 caractères de large par colonne pour intégrer l'heure + la hauteur)
+	colWidth := 20
+	tableWidth := 12 + (len(weeklyData) * colWidth) + 1
 
 	headerText := fmt.Sprintf("PREVISIONS POUR LE PORT DE : %s", strings.ToUpper(rawPortName))
 
 	fmt.Println("\n" + strings.Repeat("=", tableWidth))
-	// On ajuste le centrage du titre à la largeur dynamique
 	fmt.Printf("│ %-*s │\n", tableWidth-4, headerText)
 	fmt.Println(strings.Repeat("=", tableWidth))
 
 	// Ligne des dates
 	fmt.Print("│            ")
 	for _, day := range weeklyData {
-		fmt.Printf("│ %-14s ", shortenDate(day.Date))
+		fmt.Printf("│ %-*s ", colWidth-2, shortenDate(day.Date))
 	}
 	fmt.Println("│")
 	fmt.Println(strings.Repeat("-", tableWidth))
@@ -188,25 +178,29 @@ func main() {
 		}
 	}
 
-	// Lignes des marées
+	// Lignes des marées (une seule ligne par marée)
 	for row := 0; row < maxRows; row++ {
 		fmt.Printf("│ Marée n°%d  ", row+1)
 		for _, day := range weeklyData {
 			if row < len(day.Tides) {
 				t := day.Tides[row]
-				displayStr := fmt.Sprintf("%s: %s", t.Type, t.Time)
+
+				// Format compact : "BM: 03:02 (1.31m)"
+				displayStr := fmt.Sprintf("%s: %s (%sm)", t.Type, t.Time, t.Height)
+
+				// Ajout du coefficient si c'est une Pleine Mer
 				if t.Type == "PM" && t.Coeff != "---" && t.Coeff != "" {
-					displayStr += fmt.Sprintf(" (%s)", t.Coeff)
+					displayStr += fmt.Sprintf(" C:%s", t.Coeff)
 				}
-				fmt.Printf("│ %-14s ", displayStr)
+
+				fmt.Printf("│ %-*s ", colWidth-2, displayStr)
 			} else {
-				fmt.Print("│                ")
+				fmt.Printf("│ %-*s ", colWidth-2, "")
 			}
 		}
 		fmt.Println("│")
 	}
 	fmt.Println(strings.Repeat("=", tableWidth))
-	fmt.Println("Note : Les coefficients sont indiqués entre parenthèses à côté des Pleines Mers (PM).")
 }
 
 func cleanDateTitle(raw string) string {
