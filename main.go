@@ -20,7 +20,8 @@ import (
 var (
 	VersionM       = "0"
 	GitCommitCount = "0"
-	GitShortHash   = "unknown"
+	GitShortHash   = "dev"
+	GitRepoURL     = "https://github.com/jplozf/shom"
 )
 
 type TideInfo struct {
@@ -375,7 +376,7 @@ func main() {
 	flag.Parse()
 
 	if *versionFlag {
-		fmt.Printf("shom version %s.%s-%s\n", VersionM, GitCommitCount, GitShortHash)
+		fmt.Printf("🌊 Shom version %s.%s-%s - %s\n", VersionM, GitCommitCount, GitShortHash, GitRepoURL)
 		os.Exit(0)
 	}
 
