@@ -371,6 +371,7 @@ func main() {
 	refreshFlag := flag.Bool("refresh", false, "Force la mise à jour internet de tous les fichiers du cache")
 	flag.BoolVar(refreshFlag, "r", false, "Force la mise à jour internet de tous les fichiers du cache [alias]")
 
+	textMode := flag.Bool("t", false, "Affichage brut au format texte pour parsing (awk)")
 	flag.Parse()
 
 	if *versionFlag {
@@ -395,8 +396,15 @@ func main() {
 
 	portArgs := flag.Args()
 	if len(portArgs) < 1 {
-		fmt.Println("Erreur : Vous devez spécifier le nom d'un port.")
-		fmt.Println("Usage : shom [-j jours] <nom_du_port>  OU  shom [-v | -l | -p | -r]")
+		fmt.Println("Erreur  : Vous devez spécifier le nom d'un port.")
+		fmt.Println("Usage   : shom [-j jours | -t] <nom_du_port>  OU  shom [-v | -l | -p | -r]")
+		fmt.Println("Options :")
+		fmt.Println("     -j : Nombre de jours à afficher (entre 1 et 7, par défaut 1)")
+		fmt.Println("     -t : Affichage brut au format texte pour parsing (awk)")
+		fmt.Println("     -v : Affiche la version du programme")
+		fmt.Println("     -l : Liste les ports en cache local et leur validité")
+		fmt.Println("     -p : Supprime les fichiers de cache obsolètes")
+		fmt.Println("     -r : Force la mise à jour internet de tous les fichiers du cache")
 		os.Exit(1)
 	}
 
@@ -424,13 +432,17 @@ func main() {
 	}
 
 	if !loadedFromCache {
-		fmt.Printf("🌐 [Online] Connexion au SHOM pour le port de : %s...\n", strings.ToUpper(rawPortName))
+		if !*textMode {
+			fmt.Printf("🌐 [Online] Connexion au SHOM pour le port de : %s...\n", strings.ToUpper(rawPortName))
+		}
 		onlineData, err := fetchOnlineData(portSlug)
 
 		if err != nil {
 			// Gestion des modes dégradés / déconnexion
 			if len(cachedData) > 0 {
-				fmt.Fprintln(os.Stderr, "📶 Problème de connexion ou port inconnu. Utilisation du cache local disponible.")
+				if !*textMode {
+					fmt.Fprintln(os.Stderr, "📶 Problème de connexion ou port inconnu. Utilisation du cache local disponible.")
+				}
 				weeklyData = cachedData
 			} else {
 				fmt.Fprintf(os.Stderr, "Erreur lors de la récupération des données : %v\n", err)
@@ -441,7 +453,9 @@ func main() {
 			saveCache(portSlug, weeklyData)
 		}
 	} else {
-		fmt.Printf("💾 [Offline] Données chargées depuis le cache local pour %s\n", strings.ToUpper(rawPortName))
+		if !*textMode {
+			fmt.Printf("💾 [Cache] Données chargées depuis le cache local pour %s\n", strings.ToUpper(rawPortName))
+		}
 	}
 
 	if len(weeklyData) > daysToDisplay {
@@ -453,15 +467,42 @@ func main() {
 		return
 	}
 
-	// ... Reste du code d'affichage du tableau (inchangé) ...
-	colWidth := 24
-	tableWidth := 12 + (len(weeklyData)*colWidth + 1) + 2
+	// --- GESTION DU MODE TEXTE BRUT (-t) ---
+	if *textMode {
+		if len(weeklyData) == 0 || len(weeklyData[0].Tides) == 0 {
+			fmt.Printf("%s,pas de données\n", strings.ToUpper(rawPortName))
+			return
+		}
+
+		dayToday := weeklyData[0]
+		var parts []string
+
+		parts = append(parts, strings.ToUpper(rawPortName))
+
+		// On boucle sur les marées du jour (uniquement la colonne 0 / Aujourd'hui)
+		for _, t := range dayToday.Tides {
+			// On reconstruit exactement la chaîne demandée
+			displayStr := fmt.Sprintf("%s: %s (%sm)", t.Type, t.Time, t.Height)
+			if t.Type == "PM" && t.Coeff != "---" && t.Coeff != "" {
+				displayStr += fmt.Sprintf(" C:%s", t.Coeff)
+			}
+			parts = append(parts, displayStr)
+		}
+
+		// On joint le tout avec des virgules et on l'affiche sur la sortie standard
+		fmt.Println(strings.Join(parts, ","))
+		return // On s'arrête ici pour ne pas dessiner le tableau
+	}
+
+	colWidth := 25                                                            // Augmenté légèrement pour accueillir l'indicateur sans tronquer
+	tableWidth := 14 + (len(weeklyData)*colWidth + 1) + (len(weeklyData) - 1) // Largeur totale du tableau
 	headerText := fmt.Sprintf("%s", strings.ToUpper(rawPortName))
 
 	fmt.Println("\n" + strings.Repeat("=", tableWidth))
 	fmt.Printf("│ %-*s │\n", tableWidth-4, headerText)
 	fmt.Println(strings.Repeat("=", tableWidth))
 
+	// Affichage des dates des colonnes
 	fmt.Print("│            ")
 	for _, day := range weeklyData {
 		fmt.Printf("│ %-*s ", colWidth-2, shortenDate(day.Date))
@@ -469,28 +510,118 @@ func main() {
 	fmt.Println("│")
 	fmt.Println(strings.Repeat("-", tableWidth))
 
-	maxRows := 0
-	for _, day := range weeklyData {
-		if len(day.Tides) > maxRows {
-			maxRows = len(day.Tides)
+	// 1. Détermination précise de la ligne où afficher le curseur "►"
+	now := time.Now()
+	nowMinutes := now.Hour()*60 + now.Minute()
+
+	// On va associer l'heure actuelle à une ligne physique du tableau
+	// Le tableau aura la structure suivante pour un jour à N marées :
+	// Ligne 0 : Spacer avant N°1
+	// Ligne 1 : Marée N°1
+	// Ligne 2 : Spacer entre N°1 et N°2
+	// Ligne 3 : Marée N°2
+	// ...
+	// Ligne (2N-1) : Marée N°S
+	// Ligne (2N)   : Spacer après la dernière marée
+
+	targetArrowRow := -1
+	if len(weeklyData) > 0 && len(weeklyData[0].Tides) > 0 {
+		dayToday := weeklyData[0]
+
+		// Par défaut, si on est après tout le monde, ce sera le tout dernier spacer
+		targetArrowRow = (len(dayToday.Tides) * 2)
+
+		for i, t := range dayToday.Tides {
+			var th, tm int
+			_, _ = fmt.Sscanf(t.Time, "%d:%d", &th, &tm)
+			tideMinutes := th*60 + tm
+
+			// Fenêtre de ±15 minutes autour de la marée physique
+			if nowMinutes >= tideMinutes-15 && nowMinutes <= tideMinutes+15 {
+				targetArrowRow = (i * 2) + 1 // Cible la ligne de texte de la marée
+				break
+			}
+
+			// Si on est avant cette marée (et hors fenêtre de la marée précédente),
+			// le curseur se place sur le spacer qui précède cette marée.
+			if nowMinutes < tideMinutes-15 {
+				targetArrowRow = i * 2 // Cible le spacer précédent
+				break
+			}
 		}
 	}
 
-	for row := 0; row < maxRows; row++ {
-		fmt.Printf("│ Marée n°%d  ", row+1)
-		for _, day := range weeklyData {
-			if row < len(day.Tides) {
-				t := day.Tides[row]
-				displayStr := fmt.Sprintf("%s: %s (%sm)", t.Type, t.Time, t.Height)
+	// 2. Calcul de la hauteur de la grille (Spacers haut/bas inclus)
+	maxTides := 0
+	for _, day := range weeklyData {
+		if len(day.Tides) > maxTides {
+			maxTides = len(day.Tides)
+		}
+	}
+	// Hauteur totale : (maxTides * 2) + 1 lignes
+	maxGridRows := (maxTides * 2) + 1
+
+	// 3. Rendu de la grille alternée ligne par ligne
+	for row := 0; row < maxGridRows; row++ {
+		// La ligne 0 est un spacer, la ligne 1 est une marée, la ligne 2 un spacer, etc.
+		isSpacerRow := row%2 == 0
+		tideIdx := (row - 1) / 2
+
+		// Vérification si cette ligne doit porter la flèche indicatrice
+		isArrowLine := (row == targetArrowRow)
+
+		// Rendu de la colonne d'en-tête gauche vide
+		if !isSpacerRow {
+			fmt.Printf("│ Marée N°%d  ", tideIdx+1)
+		} else {
+			fmt.Printf("│ %-*s ", 10, "")
+		}
+
+		// --- COLONNE 1 (Aujourd'hui) ---
+		if len(weeklyData) > 0 {
+			day := weeklyData[0]
+
+			// C'est ICI (le trait vertical entre Aujourd'hui et J+1) qu'on place le curseur
+			if isArrowLine {
+				fmt.Printf("►")
+			} else {
+				fmt.Printf("│")
+			}
+
+			if isSpacerRow {
+				fmt.Printf(" %-*s ", colWidth-2, "")
+			} else if tideIdx < len(day.Tides) {
+				t := day.Tides[tideIdx]
+				displayStr := fmt.Sprintf("%s:%s (%sm)", t.Type, t.Time, t.Height)
 				if t.Type == "PM" && t.Coeff != "---" && t.Coeff != "" {
 					displayStr += fmt.Sprintf(" C:%s", t.Coeff)
 				}
-				fmt.Printf("│ %-*s ", colWidth-2, displayStr)
+				fmt.Printf(" %-*s ", colWidth-2, displayStr)
 			} else {
-				fmt.Printf("│ %-*s ", colWidth-2, "")
+				fmt.Printf(" %-*s ", colWidth-2, "")
+			}
+
+			fmt.Printf("│")
+		}
+
+		// --- COLONNES SUIVANTES (J+1, J+2...) ---
+		for colIdx := 1; colIdx < len(weeklyData); colIdx++ {
+			day := weeklyData[colIdx]
+
+			if isSpacerRow {
+				fmt.Printf(" %-*s │", colWidth-2, "")
+			} else if tideIdx < len(day.Tides) {
+				t := day.Tides[tideIdx]
+				displayStr := fmt.Sprintf("%s:%s (%sm)", t.Type, t.Time, t.Height)
+				if t.Type == "PM" && t.Coeff != "---" && t.Coeff != "" {
+					displayStr += fmt.Sprintf(" C:%s", t.Coeff)
+				}
+				fmt.Printf(" %-*s │", colWidth-2, displayStr)
+			} else {
+				fmt.Printf(" %-*s │", colWidth-2, "")
 			}
 		}
-		fmt.Println("│")
+		fmt.Println()
 	}
 	fmt.Println(strings.Repeat("=", tableWidth))
 }
