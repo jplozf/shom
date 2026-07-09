@@ -423,12 +423,15 @@ func main() {
 
 	cachedData, err := loadCache(portSlug)
 	if err == nil {
-		cachePath := getCacheFilePath(portSlug)
-		if info, errStat := os.Stat(cachePath); errStat == nil {
-			if info.ModTime().Format("2006-01-02") == getTodayCacheKey() && len(cachedData) >= daysToDisplay {
-				weeklyData = cachedData
-				loadedFromCache = true
-			}
+		// --- CORRECTION CACHE ---
+		// Au lieu de regarder os.Stat ModTime, on regarde si le cache contient la date d'aujourd'hui
+		// en appelant temporairement filterPastDays
+		validData := filterPastDays(cachedData)
+
+		// Si après filtrage il nous reste assez de jours pour l'affichage, le cache est parfait !
+		if len(validData) >= daysToDisplay {
+			weeklyData = cachedData
+			loadedFromCache = true
 		}
 	}
 
@@ -442,7 +445,7 @@ func main() {
 			// Gestion des modes dégradés / déconnexion
 			if len(cachedData) > 0 {
 				if !*textMode {
-					fmt.Fprintln(os.Stderr, "📶 Problème de connexion ou port inconnu. Utilisation du cache local disponible.")
+					fmt.Fprintln(os.Stderr, "📶 Problème de connexion. Utilisation du cache local disponible.")
 				}
 				weeklyData = cachedData
 			} else {
@@ -459,13 +462,17 @@ func main() {
 		}
 	}
 
-	if len(weeklyData) > daysToDisplay {
-		weeklyData = weeklyData[:daysToDisplay]
-	}
-
 	if len(weeklyData) == 0 {
 		fmt.Println("Aucune donnée de marée disponible.")
 		return
+	}
+
+	// 1. On supprime les jours passés
+	weeklyData = filterPastDays(weeklyData)
+
+	// 2. Maintenant qu'on démarre à la bonne date, on limite à l'affichage demandé (ex: 3 jours : 9, 10, 11)
+	if len(weeklyData) > daysToDisplay {
+		weeklyData = weeklyData[:daysToDisplay]
 	}
 
 	// --- GESTION DU MODE TEXTE BRUT (-t) ---
@@ -653,4 +660,28 @@ func shortenDate(fullDate string) string {
 		return fmt.Sprintf("%s %s %s", j, num, m)
 	}
 	return fullDate
+}
+
+func filterPastDays(data []DayTides) []DayTides {
+	if len(data) == 0 {
+		return data
+	}
+	now := time.Now()
+	currentDay := fmt.Sprintf("%d", now.Day())
+	startIndex := 0
+	for i, day := range data {
+		parts := strings.Fields(day.Date)
+		if len(parts) >= 2 {
+			dayNum := strings.TrimLeft(parts[1], "0")
+			if dayNum == currentDay {
+				startIndex = i
+				break
+			}
+		}
+	}
+	if startIndex > 0 && startIndex < len(data) {
+		return data[startIndex:]
+	}
+
+	return data
 }
