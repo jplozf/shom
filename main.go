@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -34,6 +35,11 @@ type TideInfo struct {
 type DayTides struct {
 	Date  string     `json:"date"`
 	Tides []TideInfo `json:"tides"`
+}
+
+type Harbor struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 func getTodayCacheKey() string {
@@ -98,6 +104,144 @@ func saveCache(portSlug string, data []DayTides) {
 	_ = os.WriteFile(cachePath, jsonData, 0644)
 }
 
+func getHarborsFilePath() string {
+	cacheDir := getCacheDir()
+	if err := os.MkdirAll(cacheDir, 0755); err != nil {
+		log.Printf("⚠️ Impossible de créer le dossier de cache %s: %v", cacheDir, err)
+		return filepath.Join(".", "harbors.json")
+	}
+	return filepath.Join(cacheDir, "harbors.json")
+}
+
+func loadHarborsIndex() ([]Harbor, error) {
+	harborsPath := getHarborsFilePath()
+	file, err := os.ReadFile(harborsPath)
+	if err != nil {
+		return nil, err
+	}
+
+	var harbors []Harbor
+	if err := json.Unmarshal(file, &harbors); err != nil {
+		return nil, err
+	}
+	return harbors, nil
+}
+
+func saveHarborsIndex(harbors []Harbor) error {
+	harborsPath := getHarborsFilePath()
+	jsonData, err := json.MarshalIndent(harbors, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(harborsPath, jsonData, 0644)
+}
+
+func upsertHarborInIndex(portSlug, harborName string) {
+	id := strings.TrimSpace(strings.ToUpper(portSlug))
+	if id == "" {
+		return
+	}
+
+	name := strings.TrimSpace(harborName)
+	if name == "" {
+		name = id
+	}
+
+	harbors, _ := loadHarborsIndex()
+	byID := make(map[string]Harbor, len(harbors)+1)
+
+	for _, h := range harbors {
+		hid := strings.TrimSpace(strings.ToUpper(h.ID))
+		if hid == "" {
+			continue
+		}
+		hName := strings.TrimSpace(h.Name)
+		if hName == "" {
+			hName = hid
+		}
+		byID[hid] = Harbor{ID: hid, Name: hName}
+	}
+
+	if existing, exists := byID[id]; !exists {
+		byID[id] = Harbor{ID: id, Name: name}
+	} else if strings.TrimSpace(existing.Name) == "" || existing.Name == existing.ID {
+		existing.Name = name
+		byID[id] = existing
+	}
+
+	orderedIDs := make([]string, 0, len(byID))
+	for harborID := range byID {
+		orderedIDs = append(orderedIDs, harborID)
+	}
+	sort.Strings(orderedIDs)
+
+	updatedHarbors := make([]Harbor, 0, len(orderedIDs))
+	for _, harborID := range orderedIDs {
+		updatedHarbors = append(updatedHarbors, byID[harborID])
+	}
+
+	if err := saveHarborsIndex(updatedHarbors); err != nil {
+		log.Printf("⚠️ Impossible de mettre à jour le fichier harbors.json: %v", err)
+	}
+}
+
+func syncHarborsIndexWithCache() {
+	cacheDir := getCacheDir()
+	files, err := os.ReadDir(cacheDir)
+	if err != nil {
+		return
+	}
+
+	existingHarbors, _ := loadHarborsIndex()
+	nameByID := make(map[string]string, len(existingHarbors))
+	for _, h := range existingHarbors {
+		hid := strings.TrimSpace(strings.ToUpper(h.ID))
+		if hid == "" {
+			continue
+		}
+		hName := strings.TrimSpace(h.Name)
+		if hName == "" {
+			hName = hid
+		}
+		nameByID[hid] = hName
+	}
+
+	seen := make(map[string]struct{})
+	var ids []string
+	for _, f := range files {
+		if f.IsDir() || filepath.Ext(f.Name()) != ".json" {
+			continue
+		}
+		if f.Name() == "harbors.json" {
+			continue
+		}
+		id := strings.TrimSpace(strings.ToUpper(strings.TrimSuffix(f.Name(), ".json")))
+		if id == "" {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+
+	sort.Strings(ids)
+
+	harbors := make([]Harbor, 0, len(ids))
+	for _, id := range ids {
+		name := nameByID[id]
+		if strings.TrimSpace(name) == "" {
+			name = id
+		}
+		harbors = append(harbors, Harbor{ID: id, Name: name})
+	}
+
+	if err := saveHarborsIndex(harbors); err != nil {
+		log.Printf("⚠️ Impossible de synchroniser le fichier harbors.json: %v", err)
+	}
+}
+
 // Liste le contenu du cache local
 func listLocalCache() {
 	cacheDir := getCacheDir()
@@ -117,6 +261,9 @@ func listLocalCache() {
 	count := 0
 	for _, f := range files {
 		if !f.IsDir() && filepath.Ext(f.Name()) == ".json" {
+			if f.Name() == "harbors.json" {
+				continue
+			}
 			portSlug := strings.TrimSuffix(f.Name(), ".json")
 			data, err := loadCache(portSlug)
 			if err != nil || len(data) == 0 {
@@ -233,6 +380,9 @@ func purgeExpiredCache() {
 	} else {
 		fmt.Printf("✅ Purge terminée. %d fichier(s) nettoyé(s).\n", purgedCount)
 	}
+
+	// Synchronise l'index des ports avec les fichiers de cache réellement présents.
+	syncHarborsIndexWithCache()
 }
 
 // Fonction coeur de scraping (extraite pour être appelée par le refresh)
@@ -336,6 +486,9 @@ func refreshLocalCache() {
 
 	for _, f := range files {
 		if !f.IsDir() && filepath.Ext(f.Name()) == ".json" {
+			if f.Name() == "harbors.json" {
+				continue
+			}
 			portSlug := strings.TrimSuffix(f.Name(), ".json")
 			fmt.Printf("🌐 [Mise à jour] Téléchargement pour : %s...\n", portSlug)
 
@@ -354,6 +507,9 @@ func refreshLocalCache() {
 		}
 	}
 	fmt.Printf("✅ Rafraîchissement terminé. %d port(s) synchronisé(s).\n", successCount)
+
+	// Reconstruit l'index des ports à partir du cache réellement présent.
+	syncHarborsIndexWithCache()
 }
 
 func main() {
@@ -466,6 +622,9 @@ func main() {
 		fmt.Println("Aucune donnée de marée disponible.")
 		return
 	}
+
+	// Enregistre le port demandé dans ~/.shom/harbors.json.
+	upsertHarborInIndex(portSlug, rawPortName)
 
 	// 1. On supprime les jours passés
 	weeklyData = filterPastDays(weeklyData)
